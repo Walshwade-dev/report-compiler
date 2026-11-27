@@ -5,6 +5,7 @@ import {
   ChevronDown,
   FileText,
   LayoutDashboard,
+  Network,
   Settings,
   Ticket,
   Truck,
@@ -32,7 +33,14 @@ export function ReportSidebar({ onOpenSettings }: ReportSidebarProps) {
   }, []);
 
   const user = mounted ? getLoggedInUser() : null;
-  const isRestricted = user?.role === "duty_manager" || user?.role === "cluster_manager" || user?.role === "viewer";
+  const isRestricted =
+    user?.role === "duty_manager" ||
+    user?.role === "cluster_manager" ||
+    user?.role === "viewer" ||
+    Boolean(user?.role?.startsWith("viewer_")) ||
+    user?.role === "technician";
+  const canAccessNetops =
+    user?.role === "admin" || user?.role === "developer" || user?.role === "user";
   const [reportsOpen, setReportsOpen] = useState(true);
   const pathname = usePathname();
   const isReportCreationPage = Boolean(
@@ -194,6 +202,23 @@ export function ReportSidebar({ onOpenSettings }: ReportSidebarProps) {
                 >
                   <Ticket size={16} />
                   <span>Tickets</span>
+                </Link>
+              </li>
+            )}
+
+            {canAccessNetops && (
+              <li>
+                <Link
+                  href="/netops"
+                  prefetch={false}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all ${
+                    pathname === "/netops"
+                      ? "bg-cyan-500/20 text-cyan-200"
+                      : "text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-200"
+                  }`}
+                >
+                  <Network size={16} />
+                  <span>NetOps</span>
                 </Link>
               </li>
             )}

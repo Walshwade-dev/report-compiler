@@ -1181,3 +1181,318 @@ export async function createDeliveryNote(payload: any) {
     return { message: "Delivery note created locally", note: { ...payload, id: `del-${Date.now()}` } };
   }
 }
+
+export async function generateMobileChecklistDocx(payload: any): Promise<Blob> {
+  const res = await fetch(apiUrl("mobile-checklist/generate-docx"), {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(errorText || "Failed to generate Word document");
+  }
+  return await res.blob();
+}
+
+// ---------------------------------------------------------------------------
+// Backup & Restore (Neon DB <-> Local LAN Instance)
+// ---------------------------------------------------------------------------
+
+export type BackupSummaryResponse = {
+  schema_version: string;
+  database_configured: boolean;
+  database_connected: boolean;
+  storage_mode: "database" | "filesystem" | string;
+  counts: {
+    users: number;
+    reports: number;
+    report_uploads: number;
+    report_manual_inputs: number;
+    report_previews: number;
+    report_outputs: number;
+    filesystem_sessions: number;
+    upload_files: number;
+    final_report_files: number;
+  };
+  storage_bytes: number;
+};
+
+export type BackupRestoreResponse = {
+  status: string;
+  mode: "merge" | "replace" | string;
+  storage_mode: string;
+  restored: {
+    users: number;
+    reports: number;
+    report_uploads: number;
+    report_manual_inputs: number;
+    report_previews: number;
+    report_outputs: number;
+    files: number;
+  };
+  manifest?: Record<string, any> | null;
+};
+
+export async function getBackupSummary(): Promise<BackupSummaryResponse> {
+  const response = await fetch(apiUrl("backup/summary"), {
+    headers: authHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response, "Failed to load backup summary"));
+  }
+  return response.json();
+}
+
+export async function downloadBackupArchive(options?: {
+  includeUsers?: boolean;
+  includeFiles?: boolean;
+}): Promise<{ blob: Blob; filename: string }> {
+  const query = new URLSearchParams({
+    include_users: String(options?.includeUsers ?? true),
+    include_files: String(options?.includeFiles ?? false),
+  });
+  const response = await fetch(apiUrl(`backup/export?${query.toString()}`), {
+    headers: authHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response, "Failed to export backup archive"));
+  }
+
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || "dnk-report-backup.zip";
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+export async function restoreBackupArchive(
+  file: File,
+  options?: {
+    mode?: "merge" | "replace";
+    includeUsers?: boolean;
+    includeFiles?: boolean;
+  }
+): Promise<BackupRestoreResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("mode", options?.mode ?? "merge");
+  formData.append("include_users", String(options?.includeUsers ?? true));
+  formData.append("include_files", String(options?.includeFiles ?? true));
+
+  const response = await fetch(apiUrl("backup/restore"), {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response, "Failed to restore backup archive"));
+  }
+
+  clearApiCache();
+  return response.json();
+}
+
+// ---------------------------------------------------------------------------
+// NetOps Merged API Client (Admins & Report Officers Only)
+// ---------------------------------------------------------------------------
+
+export type NetopsDevice = {
+  id: number;
+  hostname: string | null;
+  ip_address: string | null;
+  mac_address: string;
+  vendor: string | null;
+  device_type: string | null;
+  classification_status: string | null;
+  vlan_id: number | null;
+  approval_status: string;
+  internet_access_authorized: boolean;
+  enforcement_status: string;
+  status: string;
+  access_decision?: string;
+  access_reason?: string;
+  update_status?: string;
+  pending_updates?: number | null;
+  security_updates?: number | null;
+  operating_system?: string | null;
+  switch_name?: string | null;
+  switch_port?: string | null;
+  notes?: string | null;
+};
+
+export type NetopsEvent = {
+  id: number;
+  event_type: string;
+  message: string;
+  device_id: number | null;
+  created_at: string;
+};
+
+export type NetopsTriageReport = {
+  id?: number;
+  incident_id?: string;
+  title?: string;
+  target_ip?: string | null;
+  severity?: string;
+  root_cause_category: string;
+  root_cause_summary: string;
+  impact?: string;
+  confidence?: number;
+  simulated?: boolean;
+  evidence_chain?: Array<{
+    step_number?: number;
+    tool_name: string;
+    arguments?: Record<string, any>;
+    summary: string;
+  }>;
+  suggested_remediations?: string[];
+  created_at?: string;
+};
+
+export type NetopsOverviewResponse = {
+  connected: boolean;
+  netops_url: string;
+  error?: string;
+  upstream?: Record<string, any>;
+  network: {
+    os?: string;
+    interface?: string;
+    local_ip?: string;
+    local_mac?: string;
+    gateway_ip?: string;
+    canary_port?: number;
+    network?: string;
+  } | null;
+  devices: NetopsDevice[];
+  events: NetopsEvent[];
+  triage_status: Record<string, any> | null;
+  triage_reports: NetopsTriageReport[];
+};
+
+async function netopsFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  fallbackError = "NetOps request failed"
+): Promise<T> {
+  const response = await fetch(apiUrl(`netops/${path.replace(/^\/+/, "")}`), {
+    ...options,
+    headers: authHeaders((options.headers as Record<string, string>) || {}),
+  });
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response, fallbackError));
+  }
+  return response.json() as Promise<T>;
+}
+
+export function getNetopsOverview(): Promise<NetopsOverviewResponse> {
+  return netopsFetch<NetopsOverviewResponse>("overview", {}, "Failed to load NetOps overview");
+}
+
+export function scanNetopsNetwork(network = "auto"): Promise<{
+  status: string;
+  network: string;
+  devices_discovered: number;
+  devices_processed: number;
+  terminal_lines?: string[];
+  devices?: NetopsDevice[];
+}> {
+  return netopsFetch(
+    "discovery/scan",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ network }),
+    },
+    "Network discovery scan failed"
+  );
+}
+
+export function approveNetopsDevice(deviceId: number): Promise<NetopsDevice> {
+  return netopsFetch(`devices/${deviceId}/approve`, { method: "PATCH" }, "Failed to approve device");
+}
+
+export function rejectNetopsDevice(deviceId: number): Promise<NetopsDevice> {
+  return netopsFetch(`devices/${deviceId}/reject`, { method: "PATCH" }, "Failed to reject device");
+}
+
+export function allowNetopsDevice(deviceId: number): Promise<Record<string, any>> {
+  return netopsFetch(`devices/${deviceId}/allow`, { method: "POST" }, "Failed to allow internet access");
+}
+
+export function disallowNetopsDevice(deviceId: number): Promise<Record<string, any>> {
+  return netopsFetch(`devices/${deviceId}/disallow`, { method: "POST" }, "Failed to disallow internet access");
+}
+
+export function updateNetopsDeviceVlan(deviceId: number, vlanId: number): Promise<NetopsDevice> {
+  return netopsFetch(
+    `devices/${deviceId}/vlan`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vlan_id: vlanId }),
+    },
+    "Failed to update device VLAN"
+  );
+}
+
+export function inspectNetopsDevice(deviceId: number): Promise<Record<string, any>> {
+  return netopsFetch(`discovery/inspect/${deviceId}`, { method: "POST" }, "Failed to inspect device");
+}
+
+export function runNetopsSecurityAudit(): Promise<Record<string, any>> {
+  return netopsFetch("discovery/security-audit", { method: "POST" }, "LAN security audit failed");
+}
+
+export function runNetopsConsoleCommand(command: string): Promise<{
+  command: string;
+  lines?: string[];
+  output?: string;
+}> {
+  return netopsFetch(
+    "discovery/console",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    },
+    "Console command failed"
+  );
+}
+
+export function runNetopsTriage(payload: {
+  title: string;
+  description?: string;
+  target_ip?: string;
+  severity?: string;
+  device_id?: number;
+}): Promise<NetopsTriageReport> {
+  return netopsFetch(
+    "triage/run",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "OPS-201 triage failed"
+  );
+}
+
+export function triageNetopsDevice(deviceId: number): Promise<NetopsTriageReport> {
+  return netopsFetch(`triage/device/${deviceId}`, { method: "POST" }, "Device triage failed");
+}
+
+export function simulateNetopsTriage(
+  scenario: string,
+  targetIp = "192.168.8.50"
+): Promise<NetopsTriageReport> {
+  return netopsFetch(
+    "triage/simulate",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario, target_ip: targetIp }),
+    },
+    "Triage simulation failed"
+  );
+}
